@@ -20,6 +20,17 @@ You find the node under **conditioning → subtle_edit → Subtle Edit**.
 
 ## Installation
 
+### With ComfyUI Manager (easiest)
+
+1. Click **Manager** in ComfyUI.
+2. Search for **Subtle Edit**.
+3. Click **Install**.
+4. Restart ComfyUI.
+
+To update later, use the Manager's update function and restart ComfyUI.
+
+### With git
+
 Open a command prompt (cmd), go to your ComfyUI `custom_nodes` folder and clone the repository.
 Change the path to where your ComfyUI is:
 
@@ -88,9 +99,9 @@ want to experiment.
 
 | Setting | What it does | Default |
 |---|---|---|
-| **ref_strength** | How much the model pays attention to *what is in* the picture (people, objects, scene). Higher = follows the picture's content more, lower = follows the prompt more. 0 = the text side ignores the picture. Klein: no effect (its text encoder can't see pictures). | 1.0 (off) |
-| **ref_boost** | How closely the result keeps the *look* of your picture (face, colors, details). Higher = closer to the original, lower = more freedom to change. Too high can block the edit. Try 1.2 to 1.5 for MOSS. Locke's Krea 2 example uses 4. | 1.0 (off) |
-| **ref_boost_2** | The same as ref_boost, for the second picture (image_2). | 1.0 (off) |
+| **ref_strength** | How strongly the details of the reference pictures are transferred to the output. Below 1.0 suppresses them, higher values boost them. 0 = the text side ignores the picture. Klein: no effect (its text encoder can't see pictures). | 1.0 (off) |
+| **ref_boost** | Mainly improves face consistency: higher = the face stays closer to the original. Too high can block the edit. Recommended for Krea 2 and Klein: **3**. For MOSS, keep it at **1.0**: even 1.2 is too strong. | 1.0 (off) |
+| **ref_boost_2** | The same as ref_boost, for the second picture (image_2). Recommended for Krea 2 and Klein: **3**. | 1.0 (off) |
 | **ref_position** | `aligned (trained)` = the result keeps the layout of your picture. Use this for normal edits. `beside (right of target)` = the model still uses the person or object from your picture, but is free to change pose and framing. Experimental. | aligned |
 | **ref_position_2** | The same choice for the second picture. | aligned |
 
@@ -124,10 +135,12 @@ Connect the **same picture(s)** and use the **same settings** on both. Otherwise
 ## Examples
 
 **Normal edit (change color, clothes, background, lighting)**
-Everything on default. Only set model, edit_format and encode_res.
+Everything on default. Only set model, edit_format and encode_res. For Krea 2 and Klein, use the recommended ref_boost and ref_boost_2 of 3
+(the included workflows already do).
 
 **The face changes too much**
-Raise ref_boost a bit (e.g. 1.3), optionally with a boost_mask on the face.
+Krea 2 and Klein: raise ref_boost a bit above 3, optionally with a boost_mask on the face.
+MOSS: keep ref_boost at 1.0, it is too strong there.
 
 **The edit is too weak, the picture hardly changes**
 Lower ref_boost below 1.0 or set it back to 1.0. With an edit LoRA, also check the LoRA strength in the LoRA loader.
