@@ -434,7 +434,8 @@
         1.0,
         1.0,
         "aligned (trained)",
-        "aligned (trained)"
+        "aligned (trained)",
+        1.0
       ],
       "title": "Subtle Edit (positive)"
     },
@@ -500,7 +501,8 @@
         1.0,
         1.0,
         "aligned (trained)",
-        "aligned (trained)"
+        "aligned (trained)",
+        1.0
       ],
       "title": "Subtle Edit (negative, same settings)"
     },
@@ -653,7 +655,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "Subtle Edit, MOSS-Image (ai-toolkit edit LoRA, kv_cache off)\n\n- encode_res must match the LoRA's training: 512 = vlm_max_pixels 262144 in AI-Toolkit, 384 = stock.\n- Same images and settings on positive and negative.\n- ref_boost: fidelity to image_1's appearance, 1.0 = off, try 1.2-1.5. boost_mask limits it to a region.\n- ref_position beside: restaging, aligned for normal edits.\n- Extra reference: image_2 on both encoders; name it in the prompt (Picture 2).\n- Output size = scaled input size. 50 steps, CFG 3, SLG single layer 22, shift 5 (model default)."
+        "Subtle Edit, MOSS-Image (ai-toolkit edit LoRA, kv_cache off)\n\n- encode_res must match the LoRA's training: 512 = vlm_max_pixels 262144 in AI-Toolkit, 384 = stock.\n- Same images and settings on positive and negative.\n- ref_boost: keep at 1.0 for MOSS (even 1.2 is too strong).\n- ref_position beside: restaging, aligned for normal edits.\n- Extra reference: image_2 on both encoders; name it in the prompt (Picture 2).\n- Output size = scaled input size. 50 steps, CFG 3, SLG single layer 22, shift 5 (model default)."
       ]
     }
   ],

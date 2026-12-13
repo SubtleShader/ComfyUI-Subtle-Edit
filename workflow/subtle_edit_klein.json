@@ -391,10 +391,10 @@
         "flux2 klein",
         512,
         1.0,
-        1.0,
+        3.0,
         "aligned (trained)",
         "aligned (trained)",
-        1.0
+        3.0
       ],
       "title": "Subtle Edit (positive)"
     },
@@ -458,10 +458,10 @@
         "flux2 klein",
         512,
         1.0,
-        1.0,
+        3.0,
         "aligned (trained)",
         "aligned (trained)",
-        1.0
+        3.0
       ],
       "title": "Subtle Edit (negative, same settings)"
     },
@@ -614,7 +614,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "Subtle Edit, Flux 2 Klein (core Flux 2 reference latents)\n\n- Model: flux-2-klein-9b + your edit LoRA. Text encoder qwen_3_8b (4B Klein: qwen_3_4b), CLIP type flux2. VAE flux2-vae.\n- References go in at the size they come in: ImageScaleToTotalPixels sets both reference and output size.\n- encode_res and ref_strength have no effect for Klein (text-only encoder).\n- Same images and settings on positive and negative.\n- ref_boost: fidelity to image_1, 1.0 = off. boost_mask limits it to a region.\n- ref_position beside: restaging (untrained, test it), aligned for normal edits.\n- Distilled Klein: 4 steps, CFG 1 (negative unused). Base Klein: ~20 steps, CFG 4-5."
+        "Subtle Edit, Flux 2 Klein (core Flux 2 reference latents)\n\n- Model: flux-2-klein-9b + your edit LoRA. Text encoder qwen_3_8b (4B Klein: qwen_3_4b), CLIP type flux2. VAE flux2-vae.\n- References go in at the size they come in: ImageScaleToTotalPixels sets both reference and output size.\n- encode_res and ref_strength have no effect for Klein (text-only encoder).\n- Same images and settings on positive and negative.\n- ref_boost / ref_boost_2: fidelity to image_1 / image_2, 3 recommended, 1.0 = off. boost_mask limits it to a region.\n- ref_position beside: restaging (untrained, test it), aligned for normal edits.\n- Distilled Klein: 4 steps, CFG 1 (negative unused). Base Klein: ~20 steps, CFG 4-5."
       ]
     }
   ],
