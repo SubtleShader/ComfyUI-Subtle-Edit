@@ -1,4 +1,4 @@
-"""Subtle Edit: edit-LoRA text encode for MOSS-Image and Krea 2.
+"""Subtle Edit: edit-LoRA text encode for MOSS-Image, Krea 2 and Flux 2 Klein.
 
 model = moss:
   Same as core ComfyUI's "Text Encode MOSS-Image Edit" (comfy_extras/nodes_moss_image.py), plus
@@ -15,9 +15,15 @@ model = krea2, edit_format = krea2edit:
       target's timestep (core Krea 2 ref_latents_method "index"), h/w aligned with the target
   Matches Krea2EditModelPatch (fit) when the output size equals image_1's size.
 
-Both models:
+model = klein, edit_format = flux2 klein:
+  Core ComfyUI's Flux 2 reference latents (what CLIPTextEncode + ReferenceLatent give): text-only
+  prompt (Qwen3), clean reference latents at RoPE frame 10, 20, h/w aligned with the target (core
+  ref_latents_method "index"). encode_res and ref_strength have no effect (no vision encoder).
+
+All models:
   ref_boost:    fidelity dial for image_1 (like ref_boost of the Krea 2 edit nodes): adds log(boost)
                 to the generated image's attention logits on image_1's latent tokens. 1.0 = off.
+  ref_boost_2:  the same for image_2 (whole image).
   boost_mask:   optional MASK on image_1: the boost only applies to the tokens inside it.
   ref_position: per image, "aligned (trained)" = reference h/w on the output layout (training),
                 "beside (right of target)" = reference shifted right of the canvas on the w axis,
@@ -35,7 +41,7 @@ import comfy.utils
 import node_helpers
 
 TAG = "[Subtle-Edit]"
-MODELS = ["moss", "krea2"]
+MODELS = ["moss", "krea2", "klein"]
 POSITIONS = ["aligned (trained)", "beside (right of target)"]
 
 # edit_format -> (model, reference method, whether the text encoder also sees the references)
@@ -44,6 +50,7 @@ EDIT_FORMATS = {
     "ai-toolkit": ("moss", "index_timestep_zero_isolated", True),
     "Moss-Image-Edit": ("moss", "index_timestep_zero_text_start", False),
     "krea2edit": ("krea2", "index", True),
+    "flux2 klein": ("klein", None, False),
 }
 
 SE_KEY = "subtle_edit"          # conditioning / model kwarg carrying the settings
@@ -161,6 +168,7 @@ def _add_mask(mask: Optional[torch.Tensor], bias: torch.Tensor) -> torch.Tensor:
 #         appended at the end) -> refs are the LAST key columns. Boost via the attention
 #         override, positions via the model's rope() (also used for the precomputed keys).
 # Krea 2: sequence [text | target | refs] -> boost via attn1_patch, positions via post_input.
+# Klein:  the same layout and hooks in core's Flux 2 DiT.
 # Boost rows = generated image tokens only (target -> reference attention).
 # ---------------------------------------------------------------------------
 
@@ -340,7 +348,87 @@ def _install_krea2() -> bool:
     return True
 
 
-MODEL_SUPPORT = {"moss": _install_moss(), "krea2": _install_krea2()}
+def _install_klein() -> bool:
+    """Flux 2 (Klein): sequence [text | target | refs] in both double- and single-stream blocks, so the
+    boost goes through attn1_patch and beside through post_input, as for Krea 2. The Flux DiT class is
+    shared with Flux 1 / Kontext; the wrapper only acts on Flux 2 conditionings carrying Subtle Edit
+    settings."""
+    try:
+        import comfy.model_base as model_base
+        import comfy.ldm.flux.model as flux_model
+        base_cls, dit_cls = model_base.Flux2, flux_model.Flux
+    except Exception as e:
+        print("{} Flux 2 Klein support disabled: {}".format(TAG, e))
+        return False
+    if getattr(dit_cls, "_subtle_edit_installed", False):
+        return True
+    orig_extra_conds, orig_forward = base_cls.extra_conds, dit_cls.forward
+
+    def extra_conds(self, **kwargs):
+        out = orig_extra_conds(self, **kwargs)
+        se, refs = kwargs.get(SE_KEY, None), kwargs.get("reference_latents", None)
+        if se and refs:
+            boosts, positions, mask = _settings(se, len(refs))
+            out[SE_KEY] = comfy.conds.CONDConstant({"boosts": boosts, "positions": positions, "mask": mask})
+        return out
+
+    def grid(lat, patch) -> Tuple[int, int]:
+        return (lat.shape[-2] + patch // 2) // patch, (lat.shape[-1] + patch // 2) // patch
+
+    def forward(self, x, timestep, context, y=None, guidance=None, ref_latents=None, control=None,
+                transformer_options={}, **kwargs):
+        se = kwargs.pop(SE_KEY, None)
+        if se and ref_latents and kwargs.get("view_grid", None) is None and kwargs.get("token_keep", None) is None:
+            patch = self.patch_size
+            boosts, positions, mask = _settings(se, len(ref_latents))
+            txt = int(context.shape[1])
+            th, tw = grid(x, patch)
+            img = th * tw
+            lens = [a * b for a, b in (grid(r, patch) for r in ref_latents)]
+            transformer_options = transformer_options.copy()
+            patches = dict(transformer_options.get("patches", {}))
+
+            if any(_is_beside(p) for p in positions):
+                def post_input(args):
+                    ids = args["img_ids"].clone()
+                    start, x0 = img, float(tw)
+                    for n, p in zip(lens, positions):
+                        if _is_beside(p):
+                            blk = ids[:, start:start + n, 2]
+                            blk = blk - blk.min() + x0
+                            ids[:, start:start + n, 2] = blk
+                            x0 = float(blk.max()) + 1.0
+                        start += n
+                    out = dict(args)
+                    out["img_ids"] = ids
+                    return out
+                patches["post_input"] = list(patches.get("post_input", [])) + [post_input]
+
+            if any(b != 1.0 for b in boosts):
+                expected = txt + img + sum(lens)
+                blocks = _boost_blocks(boosts, lens, txt + img, mask)
+                cache = {}  # type: Dict[tuple, torch.Tensor]
+
+                def attn1_patch(q, k, v, pe=None, attn_mask=None, extra_options=None):
+                    lq, lk = q.shape[2], k.shape[2]   # q, k: (B, H, L, D)
+                    if lk != expected or lq != lk:
+                        return {}
+                    key = (lq, lk, q.device, q.dtype)
+                    if key not in cache:
+                        cache[key] = _bias_mask(lq, lk, (txt, txt + img), blocks, q.device, q.dtype)
+                    return {"attn_mask": _add_mask(attn_mask, cache[key])}
+                patches["attn1_patch"] = list(patches.get("attn1_patch", [])) + [attn1_patch]
+
+            transformer_options["patches"] = patches
+        return orig_forward(self, x, timestep, context, y, guidance, ref_latents, control, transformer_options, **kwargs)
+
+    base_cls.extra_conds = extra_conds
+    dit_cls.forward = forward
+    dit_cls._subtle_edit_installed = True
+    return True
+
+
+MODEL_SUPPORT = {"moss": _install_moss(), "krea2": _install_krea2(), "klein": _install_klein()}
 
 
 # ---------------------------------------------------------------------------
@@ -374,18 +462,19 @@ class SubtleEdit:
                 "edit_format": (list(EDIT_FORMATS), {
                     "default": "ai-toolkit (kv_cache off)",
                     "tooltip": "Layout the edit LoRA was trained with. moss: ai-toolkit (kv_cache off), ai-toolkit, "
-                               "Moss-Image-Edit. krea2: krea2edit.",
+                               "Moss-Image-Edit. krea2: krea2edit. klein: flux2 klein.",
                 }),
                 "encode_res": ("INT", {
                     "default": 512, "min": 64, "max": 2048, "step": 32,
                     "tooltip": "Resolution the text encoder sees each image at. Must match the LoRA's training. "
                                "moss (ai-toolkit): edge of a square pixel budget, 384 = stock (vlm_max_pixels 147456), "
-                               "512 = 262144, 768 = 589824. krea2edit: longest side (grounding_px), 768 default.",
+                               "512 = 262144, 768 = 589824. krea2edit: longest side (grounding_px), 768 default. "
+                               "klein: no effect (text-only encoder).",
                 }),
                 "ref_strength": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": 100.0, "step": 0.05,
                     "tooltip": "Attention weight of the images the text encoder sees (meaning, not pixels). "
-                               "0 leaves them out, 1.0 = unchanged (off), above 1 emphasizes them.",
+                               "0 leaves them out, 1.0 = unchanged (off), above 1 emphasizes them. klein: no effect.",
                 }),
                 "ref_boost": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": 20.0, "step": 0.01,
@@ -403,11 +492,16 @@ class SubtleEdit:
                     "default": POSITIONS[0],
                     "tooltip": "The same choice for image_2. No effect without image_2.",
                 }),
+                "ref_boost_2": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": 20.0, "step": 0.01,
+                    "tooltip": "The same fidelity dial for image_2 (whole image, boost_mask is image_1 only). "
+                               "1.0 = off. No effect without image_2.",
+                }),
                 "vae": ("VAE", {"tooltip": "Encodes the images as reference latents for the edit LoRA."}),
                 "image_1": ("IMAGE", {"tooltip": "The image to edit (Picture 1 / frame 1)."}),
             },
             "optional": {
-                "image_2": ("IMAGE", {"tooltip": "Optional extra reference (Picture 2 / frame 2), no boost."}),
+                "image_2": ("IMAGE", {"tooltip": "Optional extra reference (Picture 2 / frame 2), boosted by ref_boost_2."}),
                 "boost_mask": ("MASK", {"tooltip": "Optional region on image_1 (same aspect) the boost is limited "
                                                    "to, e.g. the face. Not connected = whole image_1."}),
             },
@@ -417,24 +511,26 @@ class SubtleEdit:
     FUNCTION = "encode"
     CATEGORY = "conditioning/subtle_edit"
     DESCRIPTION = (
-        "Subtle Edit: edit-LoRA encode for MOSS-Image and Krea 2 (krea2edit by Locke) with selectable vision "
+        "Subtle Edit: edit-LoRA encode for MOSS-Image, Krea 2 (krea2edit by Locke) and Flux 2 Klein with selectable vision "
         "resolution, a boost for image_1 (optionally masked) and reference placement. Use it for the negative "
         "too, with the same images and settings. References are VAE-encoded at the size they come in: scale "
         "them first and generate at image_1's size."
     )
 
     def encode(self, clip, prompt, model, edit_format, encode_res, ref_strength, ref_boost, ref_position,
-               ref_position_2, vae, image_1, image_2=None, boost_mask=None):
+               ref_position_2, vae, image_1, image_2=None, boost_mask=None, ref_boost_2=1.0):
         fmt_model, method, vision = EDIT_FORMATS[edit_format]
         if fmt_model != model:
             raise ValueError("Subtle Edit: edit_format '{}' is for {}, but model is set to {}.".format(
                 edit_format, fmt_model, model))
         images = [im for im in (image_1, image_2) if im is not None]
-        boosts = [float(ref_boost)] + [1.0] * (len(images) - 1)
+        boosts = [float(ref_boost), float(ref_boost_2)][:len(images)]
         positions = [ref_position, ref_position_2][:len(images)]
 
         text_bias = None
-        if model == "krea2":
+        if model == "klein":
+            conditioning = clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
+        elif model == "krea2":
             conditioning, text_bias = self._encode_krea2(clip, prompt, images, int(encode_res), ref_strength)
         else:
             conditioning = self._encode_moss(clip, prompt, images, vision, vae, int(encode_res), ref_strength)
@@ -442,17 +538,21 @@ class SubtleEdit:
         if vae is None:
             return (conditioning,)
         refs = [vae.encode(im[:, :, :, :3]) for im in images]
-        values = {"reference_latents": refs, "reference_latents_method": method}
+        values = {"reference_latents": refs}
+        if method is not None:
+            values["reference_latents_method"] = method
 
-        boosted = boosts[0] != 1.0
+        boosted = any(b != 1.0 for b in boosts)
         placed = any(_is_beside(p) for p in positions)
         if boosted or placed or text_bias is not None:
             if not MODEL_SUPPORT.get(model, False):
                 print("{} ref_boost/ref_position ignored: model support could not be installed".format(TAG))
             mask = None
-            if boosted and boost_mask is not None:
+            if boosts[0] != 1.0 and boost_mask is not None:
                 lh, lw = refs[0].shape[-2], refs[0].shape[-1]
-                grid_hw = (lh, lw) if model == "moss" else (int(math.ceil(lh / 2)), int(math.ceil(lw / 2)))
+                # moss: one token per latent pixel; klein: Flux 2 latents are already 2x2-packed (patch 1);
+                # krea2: patch 2
+                grid_hw = (lh, lw) if model in ("moss", "klein") else (int(math.ceil(lh / 2)), int(math.ceil(lw / 2)))
                 mask = _mask_tokens(boost_mask, grid_hw, image_1)
             values[SE_KEY] = {"boosts": tuple(boosts), "positions": tuple(positions), "mask": mask,
                               "text_bias": text_bias}
