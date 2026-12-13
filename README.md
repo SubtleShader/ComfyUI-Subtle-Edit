@@ -6,7 +6,7 @@
 It needs an editing-capable model. That can be either:
 
 - an **edit LoRA** loaded on top of a normal base model, or
-- an **edit model**: a checkpoint where the edit LoRA is already merged in. Then you don't need a LoRA at all.
+- an **edit model**: a checkpoint trained for editing, or one with an edit LoRA merged in.
 
 It works with three model families:
 
